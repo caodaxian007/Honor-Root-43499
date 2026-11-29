@@ -24,8 +24,8 @@ App 校验导入的完整包后，可走 **Shizuku 通道一键执行**：自动
 | `app/src/com/fne/universal/MainActivity.java` | 通用壳 UI |
 | `docs/包格式规范.md` | `.frp` v1 包格式契约 |
 | `通用提权包制作教程_5.4系.md` | 5.4 系内核包制作教程 |
-| `Bug体检报告*.md` | 七轮 bug 实证与修复记录（累计 93 处） |
-| `app/FNERoot-通用壳-v29.apk` | 已签名成品，v1/v2/v3 全签，versionCode 29 / `2.9-builtin`（内置 5.4.295 物料包，md5 `0dd2fb64…`，约 9.4MB） |
+| `Bug体检报告*.md` | 八轮 bug 实证与修复记录（累计 95 处） |
+| `app/FNERoot-通用壳-v29.apk` | 已签名成品，v1/v2/v3 全签，versionCode 29 / `2.9-builtin`（内置 5.4.295 物料包，md5 `e0666b39…`，约 9.4MB） |
 
 ## 主推成品
 

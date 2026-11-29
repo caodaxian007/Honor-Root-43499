@@ -69,6 +69,7 @@ public class MainActivity extends Activity {
     private int logLineCount = 0;
     /** 一键提权流水的重入锁：防止连点/授权回调重复触发导致提权脚本跑多遍。 */
     private final AtomicBoolean flowRunning = new AtomicBoolean(false);
+    private final AtomicBoolean builtinInstalling = new AtomicBoolean(false);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -110,17 +111,24 @@ public class MainActivity extends Activity {
      * 首次启动自动就位内置 .frp（v2.9 起 APK 自带 FNE-AN00-5.4.295 物料包）。
      * 走与手动导入完全相同的 {@link Frp#install} 校验链 —— 不因为「内置」就跳过任何检查。
      * 已有激活包时跳过：手动导入优先，不覆盖用户自己选的包。
+     *
+     * 并发/清理（第八轮 A1/A2）：
+     * - builtinInstalling 守卫：Activity 重建（旋转屏等）不会双开本流程；
+     * - tmp 名带 nanoTime 唯一化：即便并发也不会互踩同一个文件；
+     * - finally 必删 tmp：写盘中断/校验异常不给 cacheDir 留 9MB 残渣。
      */
     private void autoInstallBuiltin() {
         if (Frp.hasActive(filesDir)) return;
+        if (!builtinInstalling.compareAndSet(false, true)) return;   // 已有一次在跑
         log("正在就位内置包 " + BUILTIN_FRP + " …（自动校验导入，约 1 秒）");
         new Thread(new Runnable() {
             public void run() {
                 java.io.InputStream in = null;
                 java.io.OutputStream out = null;
+                File tmp = null;
                 try {
+                    tmp = new File(getCacheDir(), "builtin-" + System.nanoTime() + ".frp");
                     in = getAssets().open(BUILTIN_FRP);
-                    File tmp = new File(getCacheDir(), "builtin.frp");
                     out = new java.io.FileOutputStream(tmp);
                     byte[] buf = new byte[65536];
                     int n;
@@ -128,7 +136,6 @@ public class MainActivity extends Activity {
                     out.close();
                     out = null;
                     final Frp.Result r = Frp.install(tmp, filesDir);
-                    tmp.delete();
                     ui.post(new Runnable() {
                         public void run() {
                             for (String l : r.lines) log(l);
@@ -151,6 +158,8 @@ public class MainActivity extends Activity {
                 } finally {
                     try { if (in != null) in.close(); } catch (Throwable ignored) {}
                     try { if (out != null) out.close(); } catch (Throwable ignored) {}
+                    if (tmp != null) { try { tmp.delete(); } catch (Throwable ignored) {} }
+                    builtinInstalling.set(false);
                 }
             }
         }).start();
