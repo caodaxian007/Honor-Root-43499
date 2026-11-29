@@ -1083,15 +1083,15 @@ public final class Frp {
                 r.lines.add("  [提示] 中转目录还有 " + extras.size() + " 个非本包文件（"
                         + extras.get(0) + " 等）；搬运命令只列 10 项，不会把它们带进 tmp");
 
-            // 只读探测，不动 tmp；App 无权限时给出可复制的搬运命令
+            // 只读探测，不动 tmp。
+            // 第七轮：App 是 untrusted_app uid，无法遍历 /data/local/tmp/ksu_fne，
+            // new File(...).isFile() 恒 false，拿它当「tmp 是否已就位」判据会误报。
+            // 这里只如实列出探测输出，并明确标注 App 无权判定。
             String probe = shell("ls -l " + WORKDIR + "/ 2>&1");
-            boolean landed = new File(WORKDIR + "/e").isFile();
-            r.lines.add("--- " + WORKDIR + " 只读探测 ---");
+            r.lines.add("--- " + WORKDIR + " 只读探测（App 无权判定，仅供参考）---");
             for (String l : probe.split("\n"))
                 if (l.length() > 0) r.lines.add("  " + l);
-            r.lines.add(landed
-                    ? "  [OK]   tmp 已就位（e 存在），可直接执行"
-                    : "  [待手动] tmp 里还没有物料 —— App 不代搬，请用 adb 或文件管理器：");
+            r.lines.add("  [说明] App 无法直接确认 tmp 是否已就位；搬运只会复制显式列出的 10 项");
             r.lines.add("  " + copyCommand().replace("\n", "\n  "));
             r.lines.add("提示：首次释放后不再校验；跑前请 rm -f " + WORKDIR + "/fne_run.log");
             r.lines.add(r.ok
@@ -1119,10 +1119,21 @@ public final class Frp {
             else
                 x644.append(WORKDIR).append('/').append(d).append(' ');
         }
-        return "adb shell mkdir -p " + WORKDIR + " && \\\n"
-             + "adb shell cp " + src.toString().trim() + " " + WORKDIR + "/ && \\\n"
-             + "adb shell chmod 755 " + x755.toString().trim() + " && \\\n"
-             + "adb shell chmod 644 " + x644.toString().trim();
+        // 第七轮：chmod 分组可能为空（规则改成全 0755 或全 0644 时），
+        // 空参数会生成非法 shell 命令让整条搬运链失败；这里按实际分组动态拼接。
+        StringBuilder out = new StringBuilder();
+        out.append("adb shell mkdir -p ").append(WORKDIR).append(" && \\\n");
+        out.append("adb shell cp ").append(src.toString().trim()).append(' ')
+           .append(WORKDIR).append("/ && \\\n");
+        List<String> chmods = new ArrayList<String>();
+        if (x755.length() > 0) chmods.add("adb shell chmod 755 " + x755.toString().trim());
+        if (x644.length() > 0) chmods.add("adb shell chmod 644 " + x644.toString().trim());
+        if (chmods.isEmpty()) chmods.add("adb shell true");
+        for (int i = 0; i < chmods.size(); i++) {
+            if (i > 0) out.append(" && \\\n");
+            out.append(chmods.get(i));
+        }
+        return out.toString();
     }
 
     private static byte[] readAll(File f) throws Exception {
@@ -1141,15 +1152,16 @@ public final class Frp {
     /** 以 App 自身 uid 执行 shell；无 shell 权限时返回错误文本，不冒充成功。 */
     public static String shell(String cmd) {
         try {
-            Process p = Runtime.getRuntime().exec(new String[]{"/system/bin/sh", "-c", cmd});
+            // 第七轮：合并 stderr 到 stdout 后单流排空，避免「先 stdout 后 stderr」顺序读
+            // 在 stderr 写满管道时互锁（与 ShizukuHelper.run 同一个坑）。
+            ProcessBuilder pb = new ProcessBuilder("/system/bin/sh", "-c", cmd);
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
             java.io.BufferedReader br = new java.io.BufferedReader(
                     new java.io.InputStreamReader(p.getInputStream()));
-            java.io.BufferedReader be = new java.io.BufferedReader(
-                    new java.io.InputStreamReader(p.getErrorStream()));
             StringBuilder s = new StringBuilder();
             String l;
             while ((l = br.readLine()) != null) s.append(l).append('\n');
-            while ((l = be.readLine()) != null) s.append(l).append('\n');
             p.waitFor();
             return s.toString();
         } catch (Exception e) {
@@ -1160,5 +1172,33 @@ public final class Frp {
     public static String execCommand() {
         return "adb shell rm -f " + WORKDIR + "/fne_run.log\n"
              + "adb shell sh " + WORKDIR + "/fne_local.sh";
+    }
+
+    /**
+     * v2.8：Shizuku 通道用的搬运命令（shell 直接执行，不带 adb 前缀）。
+     * 与 copyCommand() 同源同规则，仍从 ROLES 派生、显式列出 10 项，不用通配符。
+     */
+    public static String copyShellCommand() {
+        StringBuilder src = new StringBuilder(), x755 = new StringBuilder(), x644 = new StringBuilder();
+        for (int i = 0; i < ROLES.length; i++) {
+            String d = ROLES[i][1];
+            src.append(SD_STAGE).append('/').append(d).append(' ');
+            if ("0755".equals(ROLES[i][2]))
+                x755.append(WORKDIR).append('/').append(d).append(' ');
+            else
+                x644.append(WORKDIR).append('/').append(d).append(' ');
+        }
+        // 与 copyCommand() 同源同规则；chmod 分组为空时跳过该段，不生成非法命令。
+        StringBuilder out = new StringBuilder();
+        out.append("mkdir -p ").append(WORKDIR).append(" && ");
+        out.append("cp ").append(src.toString().trim()).append(' ').append(WORKDIR).append('/');
+        if (x755.length() > 0) out.append(" && chmod 755 ").append(x755.toString().trim());
+        if (x644.length() > 0) out.append(" && chmod 644 ").append(x644.toString().trim());
+        return out.toString();
+    }
+
+    /** v2.8：Shizuku 通道用的执行命令（shell 直接执行，不带 adb 前缀）。 */
+    public static String execShellCommand() {
+        return "rm -f " + WORKDIR + "/fne_run.log && sh " + WORKDIR + "/fne_local.sh";
     }
 }
